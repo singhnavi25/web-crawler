@@ -1,0 +1,96 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  URL Metadata Extractor. Single URL via API Gateway, or batch
+  processing via SQS with retry and dead-lettering.
+
+Parameters:
+  DynamoDbEndpointOverride:
+    Type: String
+    Default: ""
+    Description: >
+      Set to http://dynamodb-local:8000 for local testing.
+      Leave blank for real deploys.
+
+Globals:
+  Function:
+    Timeout: 300
+    MemorySize: 1024
+
+Resources:
+  UrlQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: url-extraction-queue
+      VisibilityTimeout: 360  # must exceed function timeout
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt DeadLetterQueue.Arn
+        maxReceiveCount: 3
+
+  DeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: url-extraction-dlq
+      MessageRetentionPeriod: 1209600  # 14 days
+
+  ResultsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: extraction-results
+      BillingMode: PAY_PER_REQUEST
+      KeySchema:
+        - AttributeName: url
+          KeyType: HASH
+      AttributeDefinitions:
+        - AttributeName: url
+          AttributeType: S
+
+  MetadataExtractorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: metadata_extractor/
+      Handler: lambda_handler.handler
+      Runtime: python3.12
+      Architectures:
+        - x86_64
+      Environment:
+        Variables:
+          DYNAMODB_TABLE: !Ref ResultsTable
+          DYNAMODB_ENDPOINT: !Ref DynamoDbEndpointOverride
+          MAX_CONCURRENCY: "150"
+          MAX_FETCH_RETRIES: "5"
+          PARSE_EXECUTOR: "thread"
+          PARSE_WORKERS: "8"
+      Events:
+        ExtractApi:
+          Type: HttpApi
+          Properties:
+            Path: /extract
+            Method: get
+        SqsTrigger:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt UrlQueue.Arn
+            BatchSize: 5000
+            MaximumBatchingWindowInSeconds: 10
+            FunctionResponseTypes:
+              - ReportBatchItemFailures
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ResultsTable
+        - SQSPollerPolicy:
+            QueueName: !GetAtt UrlQueue.QueueName
+
+Outputs:
+  ExtractApiUrl:
+    Description: API endpoint URL
+    Value: !Sub "https://${ServerlessHttpApi}.execute-api.${AWS::Region}.amazonaws.com/extract"
+  MetadataExtractorFunction:
+    Description: Lambda function ARN
+    Value: !GetAtt MetadataExtractorFunction.Arn
+  UrlQueueUrl:
+    Description: SQS queue URL for batch submissions
+    Value: !Ref UrlQueue
+  DeadLetterQueueUrl:
+    Description: Dead-letter queue for failed extractions
+    Value: !Ref DeadLetterQueue

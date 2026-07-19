@@ -1,0 +1,7 @@
+requests
+httpx
+beautifulsoup4
+lxml
+celery[redis]
+boto3
+redis

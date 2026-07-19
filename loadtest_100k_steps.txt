@@ -1,0 +1,98 @@
+================================================================
+100,000 URL load test -- step by step
+================================================================
+
+What this does: submits 100,000 URLs into the local queue (a mix of
+normal pages, rate-limited pages, transient failures, and pages built
+to always fail) and drains them through the real lambda_handler code,
+in batches of 5,000, until the queue is empty. Reports how long it
+took and how many succeeded vs. failed.
+
+Scripts live under loadtest/. Run every command below from the repo
+root (web-crawler/), one at a time, in order.
+
+
+----------------------------------------------------------------
+Step 1 -- start Redis + DynamoDB Local
+----------------------------------------------------------------
+
+docker compose up -d
+
+
+----------------------------------------------------------------
+Step 2 -- create the DynamoDB table (safe to run even if it exists)
+----------------------------------------------------------------
+
+python3 -c "from metadata_extractor import db; db.create_table_if_not_exists()"
+
+
+----------------------------------------------------------------
+Step 3 -- start the mock HTTP server
+----------------------------------------------------------------
+A deterministic local server stands in for real websites, so the test
+is reproducible and doesn't depend on (or hammer) anyone's actual
+site. Routes: /ok, /flaky (429 twice then 200), /transient500 (500
+twice then 200), /alwaysfail (500 forever).
+
+python3 loadtest/mock_server.py &
+
+# sanity check it's up:
+curl -s -o /dev/null -w "mock server: %{http_code}\n" http://localhost:8899/ok/1
+
+
+----------------------------------------------------------------
+Step 4 -- submit 100,000 URLs to the queue
+----------------------------------------------------------------
+Mix: 95,000 normal + 3,000 rate-limited (429) + 1,500 transient-500 +
+500 built to always fail.
+
+python3 loadtest/submit_100k.py
+python3 worker_local.py --stats
+
+
+----------------------------------------------------------------
+Step 5 -- drain the queue in batches of 5,000 until empty
+----------------------------------------------------------------
+Takes roughly 8-9 minutes end to end -- most of that is the last few
+hundred always-failing URLs burning through their 3 required delivery
+attempts before landing in the DLQ.
+
+python3 loadtest/drain_100k.py
+
+
+----------------------------------------------------------------
+Step 6 -- check the results
+----------------------------------------------------------------
+
+# queue + DLQ depth (queue should be 0/0, dlq should hold the failures)
+python3 worker_local.py --stats
+
+# what's actually in the DLQ
+python3 worker_local.py --dlq
+
+# total rows written to DynamoDB (paginated, won't undercount)
+python3 -c "from metadata_extractor import db; print(len(db.get_all_results()))"
+
+
+----------------------------------------------------------------
+Step 7 -- clean up
+----------------------------------------------------------------
+
+python3 worker_local.py --purge
+kill %1                        # stops the mock server backgrounded in step 3
+docker compose down
+
+
+================================================================
+Expected result (from the run this was based on)
+================================================================
+Submission:     100,000 urls queued in ~1.7s
+Draining:       ~20 batches of 5,000, ~10.7s per batch while things
+                are succeeding
+Final tally:    99,500 succeeded, 500 failed -> moved to the DLQ
+Total time:     ~515s (~8.6 minutes), most of it the last 500 URLs
+                (built to always return 500) burning through their
+                3 required delivery attempts before redrive
+Why 500 failed: those URLs return HTTP 500 unconditionally by test
+                design -- nothing recoverable was lost, only the
+                URLs mathematically guaranteed to never succeed

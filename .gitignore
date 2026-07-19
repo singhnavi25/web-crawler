@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# SAM build output (regenerate with `sam build`)
+.aws-sam/
+samconfig.toml
+
+# Local script output
+results.json
+
+# OS
+.DS_Store

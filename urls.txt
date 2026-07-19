@@ -1,0 +1,6 @@
+# Test URLs for the BrightEdge metadata extractor
+# One URL per line. Lines starting with # are ignored.
+
+http://www.amazon.com/Cuisinart-CPT-122-Compact-2-Slice-Toaster/dp/B009GQ034C/ref=sr_1_1?s=kitchen&ie=UTF8&qid=1431620315&sr=1-1&keywords=toaster
+http://blog.rei.com/camp/how-to-introduce-your-indoorsy-friend-to-the-outdoors/
+https://www.cnn.com/2025/09/23/tech/google-study-90-percent-tech-jobs-ai
